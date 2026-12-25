@@ -1,6 +1,7 @@
 # Coworking Reference Blueprint
 
-Эталонная полиглотная микросервисная архитектура (Reference Architecture), демонстрирующая полный цикл проектирования и разработки современного программного продукта: от бизнес-постановки (**JTBD**, **API-First** и **Design Specifications**) до операционного ядра (**DDD, Hexagonal/Onion, EDA, Zero-Trust**) и аналитического контура (**Data Mesh** на базе **DuckDB**).
+Эталонная многоязыковая микросервисная архитектура (Reference Architecture), демонстрирующая полный цикл проектирования и разработки современного программного продукта: от бизнес-постановки (**JTBD**, **API-First** и **Design Specifications**) до операционного ядра (**DDD, Hexagonal/Onion, EDA, Zero-Trust**) и аналитического контура (**Data Mesh** на базе **DuckDB**). 
+Упрощенный демонстрационный пример с использованием основных современных продуктовых, производственных и архитектурных парадигм и концепций.
 
 ---
 
@@ -44,22 +45,39 @@ flowchart TB
 | **Observability** | OpenTelemetry (SemConv & GenAI), Grafana | Business-Centric & Service-Centric срез в реальном времени |
 | **Data Mesh** | Apache NiFi, **DuckDB + Parquet**, dbt Core, Apache Airflow | Data as a Product, Schema Enforcement, PII Masking, Single-Writer OLAP |
 
+**Зафиксированные версии:** Go 1.27 · Java 25 (Oracle GraalVM 25) · Rust 1.99 (Edition 2024) · Node.js 22 · PostgreSQL 18 · Valkey 8 · NATS 2.x (JetStream) · Keycloak 26.x · OTel Collector (contrib) 0.1xx · VictoriaMetrics / VictoriaLogs / VictoriaTraces · Grafana 12.x. Точные теги образов фиксируются в `deploy/compose` (Очередь 1) и дублируются здесь; расхождение с DS и ADR-002 — дефект.
+
+**PostgreSQL не контейнеризуется:** используется локальный экземпляр 18.x на хосте (кластерный/HA-вариант — вне рамок проекта). Контейнеры обращаются к нему через `host.docker.internal:5432`; базы `booking_db`/`billing_db`, роли и seed создаются скриптами `scripts/db/*.sql`. Тесты по-прежнему используют Testcontainers и не затрагивают локальный инстанс.
+
 ---
 
 ## Навигация по репозиторию
 
 * **[`docs/templates/DS-TEMPLATE.md`](docs/templates/DS-TEMPLATE.md)** — Эталонный 9-раздельный шаблон Design Specification (JTBD + API-First + DDD + BDD + 2-векторный OTel).
-* **[`docs/specs/`](docs/specs/)** — Спецификации сервисов (`DS-01`..`DS-05`) и продукта данных (`DS-06`).
-* **[`contracts/`](contracts/)** — Единые контракты OpenAPI и AsyncAPI (принцип API-First: проверка соответствия кода и спецификации в CI без кодогенерации).
-* **[`services/`](services/)** — Исходный код микросервисов и фронтенда.
-* **[`data-platform/`](data-platform/)** — Конфигурации NiFi, модели dbt Core (`dbt-duckdb`) и DAG-и Airflow.
-* **[`deploy/`](deploy/)** — Инфраструктура: легкий профиль (`compose`) и отказоустойчивый кластер (`k8s` для Minikube).
+* **[`docs/specs/`](docs/specs/)** — Спецификации сервисов (`DS-01`..`DS-05`, `DS-07`) и продукта данных (`DS-06`); каждая — по 9-раздельному шаблону (паспорт, DDD/BDD, NFR, два вектора OTel, DoD, переменные окружения).
+* **[`contracts/`](contracts/)** — Единые контракты OpenAPI и AsyncAPI (принцип API-First: контракт разрабатывается до кода, кодогенерация не применяется; drift-проверка `Schemathesis` / `openapi-diff` / `AsyncAPI CLI` подключается к CI в Очереди 1).
+* **[`services/`](services/)** — Каркас каталогов микросервисов и фронтенда (наполняется кодом в Очередях 1–3).
+* **[`data-platform/`](data-platform/)** — Каркас каталогов Data Mesh: конфигурации NiFi, модели dbt Core (`dbt-duckdb`) и DAG-и Airflow (наполнение — Очередь 4).
+* **[`deploy/`](deploy/)** — Инфраструктура: легкий профиль (`compose`) и кластер (`k8s` для Minikube); стенд поднимается в Очереди 1.
+* **[`docs/adr/`](docs/adr/)** — Архитектурные спецификации решений — ADR (`ADR-001`..`ADR-010`).
+* **[`docs/domain/`](docs/domain/)** — Бизнес-контекст и JTBD сторон, акторы и матрица прав, трассировка «работа → сценарий».
+* **[`scripts/check-q0.mjs`](scripts/check-q0.mjs)** — гейт Q0: сверка сценариев с каталогом трассировки, наличие тегов `JTBD`, покрытие правил.
+* **Роли в системе:** `client`, `supervisor`, `business-owner`, `platform-operator`; VIP — это `vip_access` entitlement (тариф по сумме депозита), а не роль.
+
+### Матрица контрактов
+
+| Контракт | Владелец (DS) | Потребители | Состав |
+| :--- | :--- | :--- | :--- |
+| [`contracts/openapi/bff-openapi.yaml`](contracts/openapi/bff-openapi.yaml) | `DS-01` | `DS-07` | 15 операций (`/auth/*`, `/api/*`, тарифы, депозит, обращения) |
+| [`contracts/openapi/booking-openapi.yaml`](contracts/openapi/booking-openapi.yaml) | `DS-02` | `DS-01` | 5 операций (`/api/v1/rooms`, `/api/v1/bookings*`, refund-preview) |
+| [`contracts/openapi/billing-openapi.yaml`](contracts/openapi/billing-openapi.yaml) | `DS-03` | `DS-01` | 7 операций (кошелёк, тарифы, депозиты, обращения) |
+| [`contracts/asyncapi/nats-events.yaml`](contracts/asyncapi/nats-events.yaml) | `DS-01`, `DS-02`, `DS-03`, `DS-06` | `DS-07` (через SSE BFF) | 14 каналов (доменные события, тарифы, команды ACL, AI-прогресс) |
 
 ---
 
 ## Дорожная карта (Очереди реализации)
 
-* [x] **Очередь 0 (Постановка и контракты):** Структура репозитория, шаблон DS, полный пакет спецификаций `DS-01`..`DS-06` и контракты OpenAPI / AsyncAPI.
+* [x] **Очередь 0 (Постановка и контракты):** Структура репозитория, 9-раздельный шаблон DS, пакет спецификаций `DS-01`..`DS-07` (9/9 разделов в каждой) и контракты OpenAPI / AsyncAPI, объявленные владельцами в `DS-01`..`DS-03` и `DS-06`, плюс `ADR-001`..`ADR-010`, 45 BDD-сценариев с привязкой к JTBD и бизнес-контекст с матрицей прав. Проверка: `/blueprint` — Q0 = 100% (6/6), 0 находок по документам и контрактам, гейт `scripts/check-q0.mjs` зелёный.
 * [ ] **Очередь 1 (Core MVP):** Базовый стенд (Compose + Minikube HA), React, Go BFF, Java 25 Quarkus Native, Go Billing, Rust SmartLock ACL, OTel.
 * [ ] **Очередь 2 (Zero-Trust):** Внедрение Linkerd (прозрачный mTLS и телеметрия L7).
 * [ ] **Очередь 3 (AI & SSE):** AI-консьерж на Rust (Cloud LLM Structured JSON) + потоковая доставка статусов через SSE в Go BFF.

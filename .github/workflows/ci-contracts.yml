@@ -1,0 +1,23 @@
+name: contracts-and-traceability
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  q0-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Traceability gate (JTBD -> UC catalog)
+        run: node scripts/check-q0.mjs
+      - name: Contracts are valid YAML
+        run: ruby -ryaml -e 'Dir["contracts/**/*.yaml"].each { |f| YAML.load_file(f) }'
