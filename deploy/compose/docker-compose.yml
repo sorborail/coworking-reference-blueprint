@@ -49,6 +49,9 @@ services:
       - --http-port=8080
       - --health-enabled=true
       - --http-management-port=9000
+      - --import-realm
+    volumes:
+      - ./keycloak/coworking-realm.json:/opt/keycloak/data/import/coworking-realm.json:ro
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-change-me-keycloak}

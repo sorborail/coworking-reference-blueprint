@@ -1,0 +1,134 @@
+{
+  "realm": "coworking",
+  "enabled": true,
+  "displayName": "Coworking Reference",
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 28800,
+  "ssoSessionMaxLifespan": 36000,
+  "roles": {
+    "realm": [
+      {
+        "name": "client",
+        "description": "Клиент: бронирование, депозит, обращения"
+      },
+      {
+        "name": "supervisor",
+        "description": "Оператор коворкинга: каталог, брони, компенсации"
+      },
+      {
+        "name": "business-owner",
+        "description": "Владелец: правила и бизнес-дашборды (read-only)"
+      },
+      {
+        "name": "platform-operator",
+        "description": "Продуктовая команда: сервисный контур без PII"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "bff-gateway",
+      "name": "Go BFF (Token Handler)",
+      "description": "Confidential client for Authorization Code + PKCE (ADR-001)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "bff-gateway-demo-secret",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "http://localhost:8080/auth/callback",
+        "http://localhost:8081/auth/callback"
+      ],
+      "webOrigins": [
+        "http://localhost:8080",
+        "http://localhost:8081"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:8080/*"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "client@coworking.local",
+      "email": "client@coworking.local",
+      "firstName": "Client",
+      "lastName": "Demo",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "demo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "client"
+      ]
+    },
+    {
+      "username": "vip@coworking.local",
+      "email": "vip@coworking.local",
+      "firstName": "Vip",
+      "lastName": "Demo",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "demo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "client"
+      ]
+    },
+    {
+      "username": "supervisor@coworking.local",
+      "email": "supervisor@coworking.local",
+      "firstName": "Supervisor",
+      "lastName": "Demo",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "demo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "supervisor"
+      ]
+    },
+    {
+      "username": "owner@coworking.local",
+      "email": "owner@coworking.local",
+      "firstName": "Owner",
+      "lastName": "Demo",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "demo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "business-owner"
+      ]
+    }
+  ]
+}

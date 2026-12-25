@@ -246,6 +246,8 @@ Feature: Аутентификация Token Handler, агрегация API и S
 | `VALKEY_ADDRS` | Адрес Valkey или список Sentinel | `valkey:6379` | `valkey-sentinel-0:26379,valkey-sentinel-1:26379,valkey-sentinel-2:26379` |
 | `VALKEY_SENTINEL_MASTER` | Имя мастера (пусто для standalone) | `""` | `mymaster` |
 | `KEYCLOAK_ISSUER_URL` | Внешний/внутренний URL Realm | `http://keycloak:8080/realms/coworking` | `http://keycloak.coworking.svc:8080/realms/coworking` |
+| `KEYCLOAK_REALM` | Имя realm | `coworking` | `coworking` |
+| `KEYCLOAK_BFF_CLIENT_ID` / `KEYCLOAK_BFF_CLIENT_SECRET` | Конфиденциальный клиент BFF (Authorization Code + PKCE) | `bff-gateway` / демо-секрет | `bff-gateway` / секрет из k8s Secret |
 | `BOOKING_SERVICE_URL` | URL сервиса бронирования | `http://booking-service:8080` | `http://booking-service.coworking.svc:8080` |
 | `BILLING_SERVICE_URL` | URL сервиса биллинга | `http://billing-service:8080` | `http://billing-service.coworking.svc:8080` |
 | `NATS_URL` | Адрес NATS JetStream | `nats://nats:4222` | `nats://nats-0.nats-headless:4222,nats://nats-1.nats-headless:4222,nats://nats-2.nats-headless:4222` |

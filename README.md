@@ -99,6 +99,17 @@ make db-reset   # удалить и пересоздать booking_db/billing_db
 | PostgreSQL | внешний: `host.docker.internal:5432`, базы `booking_db` и `billing_db` |
 
 PostgreSQL намеренно вне compose: в `postgresql.conf` нужен `listen_addresses = '*'`, в `pg_hba.conf` — записи для `192.168.65.0/24` и `172.16.0.0/12` с `scram-sha-256`. Проверка сквозного пути: `make pg-check`.
+
+**Keycloak:** realm `coworking`, роли `client` / `supervisor` / `business-owner` / `platform-operator`, конфиденциальный клиент `bff-gateway` (Authorization Code + PKCE S256, password grant выключен). Realm импортируется из `deploy/compose/keycloak/coworking-realm.json` при старте контейнера; volume для данных Keycloak намеренно не монтируется — `docker compose up -d --force-recreate keycloak` даёт чистое состояние.
+
+| Демо-пользователь | Роль | Назначение |
+| :--- | :--- | :--- |
+| `client@coworking.local` | `client` | обычный клиент (каталог STANDARD) |
+| `vip@coworking.local` | `client` | сценарий VIP: право выдаёт депозит, а не роль |
+| `supervisor@coworking.local` | `supervisor` | оператор: брони, компенсации, обращения |
+| `owner@coworking.local` | `business-owner` | владелец: бизнес-дашборды (read-only) |
+
+Пароль у всех демо-пользователей — `demo` (только локальный стенд). Секрет клиента BFF — `bff-gateway-demo-secret`; при ротации меняйте синхронно `.env` и `coworking-realm.json`.
 ## Дорожная карта (Очереди реализации)
 
 * [x] **Очередь 0 (Постановка и контракты):** Структура репозитория, 9-раздельный шаблон DS, пакет спецификаций `DS-01`..`DS-07` (9/9 разделов в каждой) и контракты OpenAPI / AsyncAPI, объявленные владельцами в `DS-01`..`DS-03` и `DS-06`, плюс `ADR-001`..`ADR-010`, 45 BDD-сценариев с привязкой к JTBD и бизнес-контекст с матрицей прав. Проверка: `/blueprint` — Q0 = 100% (6/6), 0 находок по документам и контрактам, гейт `scripts/check-q0.mjs` зелёный.
