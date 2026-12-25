@@ -75,6 +75,30 @@ flowchart TB
 
 ---
 
+## Запуск стенда (Очередь 1)
+
+**Требования:** Docker Desktop, локальный PostgreSQL 18 на хосте (вне compose), `psql` в `PATH`.
+
+```bash
+make env        # создать .env из .env.example и поменять пароли
+make db-init    # роли booking/billing, базы, схемы, seed (каталог комнат + тарифы)
+make up         # Valkey, NATS JetStream, Keycloak, OTel Collector, Grafana
+make ps         # статус контейнеров
+make probe-otel # готовность OTel Collector (образ distroless, healthcheck снаружи)
+make pg-check   # подключение из контейнера к внешнему PostgreSQL
+make check      # docker compose config + гейт трассировки Q0
+make db-reset   # удалить и пересоздать booking_db/billing_db
+```
+
+| Сервис | Адрес на хосте |
+| :--- | :--- |
+| Keycloak | `http://localhost:8180` (админ из `.env`) |
+| Grafana | `http://localhost:3000` (админ из `.env`) |
+| NATS JetStream | `nats://localhost:4222`, мониторинг `:8222` |
+| OTel Collector | gRPC `:4317`, HTTP `:4318`, health `:13133` |
+| PostgreSQL | внешний: `host.docker.internal:5432`, базы `booking_db` и `billing_db` |
+
+PostgreSQL намеренно вне compose: в `postgresql.conf` нужен `listen_addresses = '*'`, в `pg_hba.conf` — записи для `192.168.65.0/24` и `172.16.0.0/12` с `scram-sha-256`. Проверка сквозного пути: `make pg-check`.
 ## Дорожная карта (Очереди реализации)
 
 * [x] **Очередь 0 (Постановка и контракты):** Структура репозитория, 9-раздельный шаблон DS, пакет спецификаций `DS-01`..`DS-07` (9/9 разделов в каждой) и контракты OpenAPI / AsyncAPI, объявленные владельцами в `DS-01`..`DS-03` и `DS-06`, плюс `ADR-001`..`ADR-010`, 45 BDD-сценариев с привязкой к JTBD и бизнес-контекст с матрицей прав. Проверка: `/blueprint` — Q0 = 100% (6/6), 0 находок по документам и контрактам, гейт `scripts/check-q0.mjs` зелёный.
