@@ -4,15 +4,15 @@
 * **ID документа:** `DS-04`
 * **Версия / Статус:** `1.0` | `Approved`
 * **Владелец (Bounded Context):** `Physical Access ACL` (External Perimeter / Anti-Corruption Layer)
-* **Технологический стек:** Rust (Edition 2024), Tokio (async runtime), `async-nats` (NATS JetStream Pull Consumer & Publisher), `reqwest` (HTTP-клиент с таймаутами, connection pooling и exponential backoff), `serde` / `serde_json`, `uuid` (`v7`), OpenTelemetry Rust SDK (`opentelemetry`, `tracing-opentelemetry`, OTel SemConv).
-* **Связанные ADR:** `ADR-002` (Polyglot Stack & Rust for ACL), `ADR-003` (NATS JetStream Backbone), `ADR-005` (Two-Vector Observability).
+* **Технологический стек:** Rust 1.99 (Edition 2024), Tokio (async runtime), `async-nats` (NATS JetStream Pull Consumer & Publisher), `reqwest` (HTTP-клиент с таймаутами, connection pooling и exponential backoff), `serde` / `serde_json`, `uuid` (`v7`), OpenTelemetry Rust SDK (`opentelemetry`, `tracing-opentelemetry`, OTel SemConv).
+* **Связанные ADR:** `ADR-002` (Polyglot Stack & Rust for ACL), `ADR-003` (NATS JetStream Backbone), `ADR-005` (Two-Vector Observability), `ADR-010` (Victoria Stack).
 
 ### 1.1. Jobs To Be Done (JTBD) — Ценность и потребность
-* **Core Job (Сотрудник / Резидент коворкинга):**
+* **Core Job (Клиент, `client`):**
   > **Когда** мое бронирование переговорной подтверждено и оплачено, **я хочу**, чтобы система автоматически сгенерировала временный PIN-код для электронного замка на двери комнаты, **чтобы** я мог беспрепятственно открыть переговорную в назначенное время без получения физических ключей или карт на ресепшене.
-* **Security & Operational Job (Операционный менеджер / Служба безопасности):**
+* **Security & Operational Job (Оператор коворкинга, `supervisor`):**
   > **Когда** пользователь отменяет подтвержденное бронирование, **я хочу**, чтобы его PIN-код доступа был немедленно деактивирован на контроллере замка, **чтобы** исключить несанкционированный доступ в переговорную после отмены брони.
-* **Architectural Isolation Job (Solution Architect / Разработчик):**
+* **Architectural Isolation Job (Продуктовая команда, `platform-operator`):**
   > **Когда** внешний провайдер умных замков использует нестабильный, легаси- или специфический API (с чужими именами полей, кодами ошибок и задержками), **я хочу**, чтобы вся трансляция протоколов, ретраи и обработка сетевых сбоев были изолированы в отдельном легковесном ACL-адаптере на периметре шины, **чтобы** внутреннее доменное ядро (`Booking Service`) оставалось чистым и не зависело от контрактов внешнего вендора.
 
 ### 1.2. Границы ответственности
@@ -98,7 +98,7 @@ stateDiagram-v2
 ```gherkin
 Feature: Интеграция с внешним провайдером умных замков через Rust ACL Adapter
 
-  Scenario: UC-ACL-01 Успешная генерация PIN-кода для подтвержденной брони (BR-ACL-01, BR-ACL-02)
+  Scenario: UC-ACL-01 Успешная генерация PIN-кода для подтвержденной брони (JTBD: C2; BR-ACL-01, BR-ACL-02)
     Given в стриме "EXTERNAL_INTEGRATIONS" появляется команда "external.smartlock.cmd.generate_pin" для bookingId "B-100"
     And внешний API умных замков доступен и отвечает за 50 мс
     When Rust ACL Adapter вычитывает команду и извлекает заголовок "traceparent"
@@ -108,7 +108,7 @@ Feature: Интеграция с внешним провайдером умны�
     And публикует событие "external.smartlock.evt.pin_generated" с pinCode = "482910" и тем же "traceparent"
     And подтверждает (ACK) исходную команду в NATS JetStream
 
-  Scenario: UC-ACL-02 Устойчивость к кратковременному сбою внешнего API (BR-ACL-03)
+  Scenario: UC-ACL-02 Устойчивость к кратковременному сбою внешнего API (JTBD: C2; BR-ACL-03)
     Given в стриме появляется команда "external.smartlock.cmd.generate_pin"
     And внешний API при первом вызове возвращает HTTP 503 Service Unavailable, а при втором — HTTP 200 OK с кодом "910234"
     When Rust ACL Adapter обрабатывает команду
@@ -116,14 +116,14 @@ Feature: Интеграция с внешним провайдером умны�
     And повторяет запрос с тем же "Idempotency-Key"
     And успешно публикует "external.smartlock.evt.pin_generated" с кодом "910234"
 
-  Scenario: UC-ACL-03 Исчерпание попыток ретрая и отправка в DLQ (BR-ACL-03)
+  Scenario: UC-ACL-03 Исчерпание попыток ретрая и отправка в DLQ (JTBD: C2; BR-ACL-03)
     Given внешний API умных замков недоступен (возвращает таймаут на все 3 попытки)
     When Rust ACL Adapter исчерпывает лимит ретраев (MAX_RETRIES = 3)
     Then адаптер пересылает исходное сообщение в "external.smartlock.dlq"
     And публикует событие "external.smartlock.evt.pin_failed" с причиной "VENDOR_UNAVAILABLE"
     And подтверждает (ACK) сообщение в основном стриме, чтобы не блокировать очередь других пользователей
 
-  Scenario: UC-ACL-04 Отзыв PIN-кода при отмене бронирования (BR-ACL-04)
+  Scenario: UC-ACL-04 Отзыв PIN-кода при отмене бронирования (JTBD: C3; BR-ACL-04)
     Given бронирование "B-100" было отменено и в NATS опубликовано событие "domain.booking.cancelled"
     When Rust ACL Adapter вычитывает это событие
     Then адаптер отправляет запрос "DELETE /vendor/v1/access_codes/B-100" во внешний API

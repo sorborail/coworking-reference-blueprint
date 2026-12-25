@@ -1,0 +1,305 @@
+openapi: 3.1.0
+info:
+  title: Coworking Billing Service Internal API
+  version: 1.0.0
+  description: Internal REST contract for Go 1.27 Hexagonal Billing Service (DS-03).
+servers:
+  - url: http://billing-service:8080
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    LedgerEntryDto:
+      type: object
+      required: [id, bookingId, operationType, amount, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        bookingId:
+          type: ["string", "null"]
+          format: uuid
+        operationType:
+          type: string
+          enum: [WELCOME_GRANT, RESERVE, CAPTURE, REFUND, PENALTY_RETAINED]
+        amount:
+          type: number
+          format: double
+        createdAt:
+          type: string
+          format: date-time
+    WalletResponse:
+      type: object
+      required: [id, userId, availableBalance, recentEntries]
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+        availableBalance:
+          type: number
+          format: double
+        recentEntries:
+          type: array
+          items:
+            $ref: "#/components/schemas/LedgerEntryDto"
+    TopUpRequest:
+      type: object
+      required: [amount]
+      properties:
+        amount:
+          type: number
+          format: double
+          minimum: 1
+
+    Tariff:
+      type: object
+      required: [id, name, termDays, minDeposit]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          enum: [Monthly, Annual]
+        termDays:
+          type: integer
+        minDeposit:
+          type: number
+          format: double
+        depositDiscount:
+          type: number
+          format: double
+    DepositRequest:
+      type: object
+      required: [tariffId, principal]
+      properties:
+        tariffId:
+          type: string
+          format: uuid
+        principal:
+          type: number
+          format: double
+    Entitlement:
+      type: object
+      required: [tariff, depositRemaining, validUntil, vipAccess, aiRequestsPerMinute]
+      properties:
+        tariff:
+          type: string
+          enum: [Monthly, Annual]
+        depositPrincipal:
+          type: number
+          format: double
+        depositRemaining:
+          type: number
+          format: double
+        validUntil:
+          type: string
+          format: date-time
+        vipAccess:
+          type: boolean
+        aiRequestsPerMinute:
+          type: integer
+    SupportCase:
+      type: object
+      required: [id, category, reason, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        bookingId:
+          type: ["string", "null"]
+          format: uuid
+        category:
+          type: string
+          enum: [BILLING_DISPUTE, ACCESS_ISSUE, OTHER]
+        reason:
+          type: string
+        status:
+          type: string
+          enum: [OPEN, IN_REVIEW, RESOLVED, REJECTED]
+        createdAt:
+          type: string
+          format: date-time
+    SupportCaseRequest:
+      type: object
+      required: [category, reason]
+      properties:
+        bookingId:
+          type: string
+          format: uuid
+        category:
+          type: string
+          enum: [BILLING_DISPUTE, ACCESS_ISSUE, OTHER]
+        reason:
+          type: string
+          maxLength: 2000
+        attachments:
+          type: array
+          items:
+            $ref: "#/components/schemas/Attachment"
+    Attachment:
+      type: object
+      required: [fileName, contentType, sizeBytes]
+      properties:
+        fileName:
+          type: string
+        contentType:
+          type: string
+          enum: [image/png, image/jpeg, application/pdf, text/plain]
+        sizeBytes:
+          type: integer
+          maximum: 5242880
+    Resolution:
+      type: object
+      required: [action, resolvedBy, resolvedAt]
+      properties:
+        action:
+          type: string
+          enum: [REFUND, REJECT]
+        amount:
+          type: number
+          format: double
+        comment:
+          type: string
+        resolvedBy:
+          type: string
+        resolvedAt:
+          type: string
+          format: date-time
+
+security:
+  - BearerAuth: []
+
+paths:
+  /api/v1/wallets/me:
+    get:
+      summary: Get current user wallet balance and last 20 ledger entries (lazy init 1000 credits)
+      responses:
+        "200":
+          description: Wallet summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WalletResponse"
+  /api/v1/wallets/{userId}/topup:
+    post:
+      summary: Top up user credits within supervisor limits (BR-BIL-07)
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TopUpRequest"
+      responses:
+        "200":
+          description: Updated wallet balance
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WalletResponse"
+        "403":
+          description: Requires supervisor role
+        "422":
+          description: Top-up exceeds supervisor limit (BR-BIL-07)
+  /api/v1/tariffs:
+    get:
+      summary: List tariffs (term, minimum deposit, discount)
+      responses:
+        "200":
+          description: Tariff catalog
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Tariff"
+  /api/v1/deposits:
+    post:
+      summary: Activate deposit and recalculate entitlement (BR-BIL-05, BR-BIL-06)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DepositRequest"
+      responses:
+        "201":
+          description: Deposit activated, tariff_activated event scheduled in outbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Entitlement"
+        "400":
+          description: Deposit below tariff minimum
+  /api/v1/entitlements/me:
+    get:
+      summary: Entitlement projection of the current client
+      responses:
+        "200":
+          description: Tariff, deposit, vip access and AI quota
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Entitlement"
+  /api/v1/support-cases:
+    get:
+      summary: List support cases (client sees own, supervisor sees all)
+      responses:
+        "200":
+          description: Cases with statuses
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SupportCase"
+    post:
+      summary: Submit a support case with attachments (BR-BIZ-06)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SupportCaseRequest"
+      responses:
+        "201":
+          description: Case created in OPEN status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupportCase"
+  /api/v1/support-cases/{id}/resolve:
+    post:
+      summary: Supervisor resolution with compensation limits (BR-BIL-07)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Resolution"
+      responses:
+        "200":
+          description: Case resolved and COMPENSATION entry recorded
+        "403":
+          description: Requires supervisor role
+        "422":
+          description: Compensation limit exceeded

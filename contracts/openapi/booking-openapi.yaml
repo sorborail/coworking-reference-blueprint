@@ -1,0 +1,243 @@
+openapi: 3.1.0
+info:
+  title: Coworking Booking Service Internal API
+  version: 1.0.0
+  description: Internal REST contract for Java 25 GraalVM Native Booking Service (DS-02).
+servers:
+  - url: http://booking-service:8080
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    TimeInterval:
+      type: object
+      required: [start, end]
+      properties:
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+    RoomAvailability:
+      type: object
+      required: [id, name, tier, capacity, pricePerHalfHour, freeSlots]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        tier:
+          type: string
+          enum: [STANDARD, VIP]
+        capacity:
+          type: integer
+        pricePerHalfHour:
+          type: number
+          format: double
+        freeSlots:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimeInterval"
+    BookingDto:
+      type: object
+      required: [id, userId, roomId, roomTier, slotStart, slotEnd, totalPrice, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+        roomId:
+          type: string
+          format: uuid
+        roomTier:
+          type: string
+          enum: [STANDARD, VIP]
+        slotStart:
+          type: string
+          format: date-time
+        slotEnd:
+          type: string
+          format: date-time
+        totalPrice:
+          type: number
+          format: double
+        status:
+          type: string
+          enum: [PENDING_PAYMENT, CONFIRMED, ACCESS_READY, CANCELLED]
+        accessPin:
+          type: ["string", "null"]
+        cancellationReason:
+          type: ["string", "null"]
+    CreateBookingCommand:
+      type: object
+      required: [roomId, slotStart, slotEnd]
+      properties:
+        roomId:
+          type: string
+          format: uuid
+        slotStart:
+          type: string
+          format: date-time
+        slotEnd:
+          type: string
+          format: date-time
+    RefundPreview:
+      type: object
+      required: [refundAmount, penaltyAmount, tier]
+      properties:
+        refundAmount:
+          type: number
+          format: double
+        penaltyAmount:
+          type: number
+          format: double
+        tier:
+          type: string
+          enum: [FULL_24H, HALF_2H_24H, NONE_2H]
+    DomainError:
+      type: object
+      required: [ruleId, code, message]
+      properties:
+        ruleId:
+          type: string
+          example: "BR-04"
+        code:
+          type: string
+        message:
+          type: string
+
+security:
+  - BearerAuth: []
+
+paths:
+  /api/v1/rooms:
+    get:
+      summary: List rooms and available slots for a given date
+      parameters:
+        - name: date
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: capacity_gte
+          in: query
+          required: false
+          description: Only rooms with capacity at least this value
+          schema:
+            type: integer
+            minimum: 1
+        - name: duration_min
+          in: query
+          required: false
+          description: Only rooms with a continuous free window of at least this duration
+          schema:
+            type: integer
+            minimum: 30
+            maximum: 240
+      responses:
+        "200":
+          description: Rooms and free intervals, already filtered by vip_access entitlement
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/RoomAvailability"
+  /api/v1/bookings/my:
+    get:
+      summary: List bookings owned by the authenticated subject (JWT sub)
+      responses:
+        "200":
+          description: User bookings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/BookingDto"
+  /api/v1/bookings:
+    post:
+      summary: Create booking aggregate (UUIDv7) and write outbox event
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBookingCommand"
+      responses:
+        "202":
+          description: Booking created in PENDING_PAYMENT
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingDto"
+        "400":
+          description: Slot boundary or duration violation (BR-01, BR-02)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DomainError"
+        "403":
+          description: VIP room requires vip_access entitlement (BR-04, ADR-008)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DomainError"
+        "409":
+          description: Double booking conflict (BR-03)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DomainError"
+  /api/v1/bookings/{id}/cancel:
+    post:
+      summary: Cancel booking and calculate refund/penalty (BR-05)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Cancelled booking with updated status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingDto"
+        "403":
+          description: Not owner or supervisor
+        "404":
+          description: Booking not found
+        "422":
+          description: Already started or already cancelled (BR-05)
+  /api/v1/bookings/{id}/refund-preview:
+    get:
+      summary: Refund and penalty preview for cancellation (BR-05, BR-BIZ-05)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Refund tier applied at the current time
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefundPreview"
+        "403":
+          description: Not owner or supervisor
+        "404":
+          description: Booking not found

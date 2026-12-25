@@ -1,0 +1,562 @@
+openapi: 3.1.0
+info:
+  title: Coworking Edge BFF API
+  version: 1.0.0
+  description: >
+    External REST and SSE contract between React 19 SPA (DS-07) and Go 1.27 BFF Gateway (DS-01).
+    Uses HttpOnly session cookies (Token Handler pattern) without exposing JWTs to the browser.
+servers:
+  - url: http://localhost:8080
+    description: Local Docker Compose / Same-Origin Proxy
+
+components:
+  securitySchemes:
+    CookieAuth:
+      type: apiKey
+      in: cookie
+      name: coworking_sid
+  parameters:
+    TraceparentHeader:
+      name: traceparent
+      in: header
+      required: false
+      description: W3C Trace Context propagated from OTel Web SDK
+      schema:
+        type: string
+        example: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    CsrfHeader:
+      name: X-Requested-With
+      in: header
+      required: true
+      description: CSRF protection header required on state-changing requests (BR-EDGE-02)
+      schema:
+        type: string
+        enum: ["XMLHttpRequest"]
+  schemas:
+    UserProfile:
+      type: object
+      required: [userId, name, roles]
+      properties:
+        userId:
+          type: string
+        name:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+            enum: [client, supervisor, business-owner, platform-operator]
+    RoomSummary:
+      type: object
+      required: [id, name, tier, capacity, pricePerHalfHour]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        tier:
+          type: string
+          enum: [STANDARD, VIP]
+        capacity:
+          type: integer
+        pricePerHalfHour:
+          type: number
+          format: double
+        freeSlots:
+          type: array
+          description: Free half-hour intervals for the requested date (filtered by entitlement)
+          items:
+            $ref: "#/components/schemas/TimeInterval"
+    BookingItem:
+      type: object
+      required: [id, roomId, roomName, slotStart, slotEnd, totalPrice, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        roomId:
+          type: string
+          format: uuid
+        roomName:
+          type: string
+        slotStart:
+          type: string
+          format: date-time
+        slotEnd:
+          type: string
+          format: date-time
+        totalPrice:
+          type: number
+          format: double
+        status:
+          type: string
+          enum: [PENDING_PAYMENT, CONFIRMED, ACCESS_READY, CANCELLED]
+        accessPin:
+          type: ["string", "null"]
+    DashboardResponse:
+      type: object
+      required: [rooms, bookings, billingDegraded]
+      properties:
+        rooms:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoomSummary"
+        bookings:
+          type: array
+          items:
+            $ref: "#/components/schemas/BookingItem"
+        balance:
+          type: ["number", "null"]
+          format: double
+        billingDegraded:
+          type: boolean
+          description: True when Billing Service timed out (>500ms) during API composition (BR-EDGE-04)
+    CreateBookingRequest:
+      type: object
+      required: [roomId, slotStart, slotEnd]
+      properties:
+        roomId:
+          type: string
+          format: uuid
+        slotStart:
+          type: string
+          format: date-time
+        slotEnd:
+          type: string
+          format: date-time
+    ConciergeRecommendRequest:
+      type: object
+      required: [userQuery, targetDate]
+      properties:
+        userQuery:
+          type: string
+          maxLength: 500
+        targetDate:
+          type: string
+          format: date
+    ErrorResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    TimeInterval:
+      type: object
+      required: [start, end]
+      properties:
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+    Entitlement:
+      type: object
+      required: [tariff, depositRemaining, validUntil, vipAccess, aiRequestsPerMinute]
+      properties:
+        tariff:
+          type: string
+          enum: [Monthly, Annual]
+        depositPrincipal:
+          type: number
+          format: double
+        depositRemaining:
+          type: number
+          format: double
+        validUntil:
+          type: string
+          format: date-time
+        vipAccess:
+          type: boolean
+        aiRequestsPerMinute:
+          type: integer
+    Tariff:
+      type: object
+      required: [id, name, termDays, minDeposit]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          enum: [Monthly, Annual]
+        termDays:
+          type: integer
+        minDeposit:
+          type: number
+          format: double
+        depositDiscount:
+          type: number
+          format: double
+    DepositRequest:
+      type: object
+      required: [tariffId, principal]
+      properties:
+        tariffId:
+          type: string
+          format: uuid
+        principal:
+          type: number
+          format: double
+    SupportCase:
+      type: object
+      required: [id, category, reason, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        bookingId:
+          type: ["string", "null"]
+          format: uuid
+        category:
+          type: string
+          enum: [BILLING_DISPUTE, ACCESS_ISSUE, OTHER]
+        reason:
+          type: string
+          maxLength: 2000
+        attachments:
+          type: array
+          items:
+            $ref: "#/components/schemas/Attachment"
+        status:
+          type: string
+          enum: [OPEN, IN_REVIEW, RESOLVED, REJECTED]
+        createdAt:
+          type: string
+          format: date-time
+    SupportCaseRequest:
+      type: object
+      required: [category, reason]
+      properties:
+        bookingId:
+          type: string
+          format: uuid
+        category:
+          type: string
+          enum: [BILLING_DISPUTE, ACCESS_ISSUE, OTHER]
+        reason:
+          type: string
+          maxLength: 2000
+        attachments:
+          type: array
+          items:
+            $ref: "#/components/schemas/Attachment"
+    Attachment:
+      type: object
+      required: [fileName, contentType, sizeBytes]
+      properties:
+        fileName:
+          type: string
+        contentType:
+          type: string
+          enum: [image/png, image/jpeg, application/pdf, text/plain]
+        sizeBytes:
+          type: integer
+          maximum: 5242880
+    Resolution:
+      type: object
+      required: [action, resolvedBy, resolvedAt]
+      properties:
+        action:
+          type: string
+          enum: [REFUND, REJECT]
+        amount:
+          type: number
+          format: double
+        comment:
+          type: string
+        resolvedBy:
+          type: string
+        resolvedAt:
+          type: string
+          format: date-time
+    ConciergeStreamEvent:
+      type: object
+      required: [correlationId, status]
+      description: Named SSE event "status"; the stream also sends heartbeat comments
+      properties:
+        correlationId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [analyzing, recommendation_ready, fallback]
+        stepMessage:
+          type: string
+        fallbackReason:
+          type: ["string", "null"]
+
+paths:
+  /auth/login:
+    get:
+      summary: Initiate OAuth2 Authorization Code + PKCE redirect to Keycloak
+      responses:
+        "302":
+          description: Redirect to Keycloak login page
+  /auth/callback:
+    get:
+      summary: Exchange authorization code for tokens and set HttpOnly cookie
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect back to SPA root with coworking_sid cookie
+        "401":
+          description: Invalid state or code
+  /auth/logout:
+    post:
+      summary: Revoke session in Valkey and Keycloak
+      security:
+        - CookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      responses:
+        "204":
+          description: Logged out
+  /api/me:
+    get:
+      summary: Get current authenticated user profile (no JWTs exposed)
+      security:
+        - CookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      responses:
+        "200":
+          description: Current user info
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "401":
+          description: Unauthenticated
+  /api/dashboard:
+    get:
+      summary: Aggregated view of rooms, user bookings, and credit balance
+      security:
+        - CookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+        - name: date
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: Aggregated dashboard payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DashboardResponse"
+  /api/bookings:
+    post:
+      summary: Create a new room booking
+      security:
+        - CookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBookingRequest"
+      responses:
+        "202":
+          description: Booking saga initiated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingItem"
+        "403":
+          description: VIP room restricted to vip_access entitlement (BR-04, ADR-008)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Overlapping booking conflict (BR-03)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/bookings/{id}/cancel:
+    post:
+      summary: Cancel an existing booking with penalty evaluation
+      security:
+        - CookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+        - $ref: "#/components/parameters/CsrfHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Booking cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingItem"
+        "422":
+          description: Booking already started or cancelled (BR-05)
+  /api/concierge/recommend:
+    post:
+      summary: Trigger asynchronous AI room recommendation
+      security:
+        - CookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConciergeRecommendRequest"
+      responses:
+        "202":
+          description: AI job queued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [correlationId]
+                properties:
+                  correlationId:
+                    type: string
+                    format: uuid
+        "429":
+          description: AI quota exceeded (BR-AI-06; enforced by AI Concierge ACL, BFF passes it through)
+  /api/concierge/stream:
+    get:
+      summary: Server-Sent Events (SSE) stream for real-time AI concierge status
+      security:
+        - CookieAuth: []
+      responses:
+        "200":
+          description: Continuous text/event-stream channel
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/ConciergeStreamEvent"
+  /api/tariffs:
+    get:
+      summary: List commercial tariffs for the client
+      security:
+        - CookieAuth: []
+      responses:
+        "200":
+          description: Tariff catalog
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Tariff"
+  /api/deposits:
+    post:
+      summary: Activate deposit for a tariff and return the entitlement
+      security:
+        - CookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DepositRequest"
+      responses:
+        "201":
+          description: Deposit activated, entitlement recalculated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Entitlement"
+        "400":
+          description: Deposit below tariff minimum or tariff unknown
+  /api/entitlements/me:
+    get:
+      summary: Current entitlement (tariff, deposit, vip access, AI quota)
+      security:
+        - CookieAuth: []
+      responses:
+        "200":
+          description: Entitlement projection of the current client
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Entitlement"
+  /api/support-cases:
+    get:
+      summary: List support cases of the current client
+      security:
+        - CookieAuth: []
+      responses:
+        "200":
+          description: Cases with statuses
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SupportCase"
+    post:
+      summary: Submit a support case (dispute or incident) with attachments
+      security:
+        - CookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SupportCaseRequest"
+      responses:
+        "201":
+          description: Case created in OPEN status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupportCase"
+        "400":
+          description: Attachment too large or unsupported type
+  /api/support-cases/{id}/resolve:
+    post:
+      summary: Supervisor resolution (refund or reject) with a documented reason
+      security:
+        - CookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Resolution"
+      responses:
+        "200":
+          description: Case resolved and ledger entry recorded
+        "403":
+          description: Supervisor role required
+        "422":
+          description: Compensation limit exceeded (BR-BIL-07)

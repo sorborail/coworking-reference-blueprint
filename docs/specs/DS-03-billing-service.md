@@ -2,15 +2,19 @@
 
 ## 1. Паспорт и бизнес-контекст
 * **ID документа:** `DS-03`
-* **Версия / Статус:** `1.0` | `Approved`
+* **Версия / Статус:** `1.1` | `Approved`
 * **Владелец (Bounded Context):** `Billing & Credits Context` (Supporting Subdomain)
-* **Технологический стек:** Go 1.24+, Hexagonal Architecture (`internal/domain`, `internal/app`, `internal/adapters`), PostgreSQL 18 (`pgx/v5`, `UUIDv7`, `NUMERIC`), NATS JetStream (`nats.go` — Shared Durable Pull Consumer + Outbox Relay), OpenTelemetry Go SDK (OTel SemConv).
-* **Связанные ADR:** `ADR-002` (Polyglot Stack), `ADR-003` (NATS JetStream Backbone), `ADR-005` (Two-Vector Observability).
+* **Технологический стек:** Go 1.27+, Hexagonal Architecture (`internal/domain`, `internal/app`, `internal/adapters`), PostgreSQL 18 (`pgx/v5`, `UUIDv7`, `NUMERIC`), NATS JetStream (`nats.go` — Shared Durable Pull Consumer + Outbox Relay), OpenTelemetry Go SDK (OTel SemConv).
+* **Контракты (Принцип API-First / Event-First):**
+  * Синхронный контракт (владелец): [`contracts/openapi/billing-openapi.yaml`](../../contracts/openapi/billing-openapi.yaml)
+  * Асинхронный контракт (владелец финансовых событий): [`contracts/asyncapi/nats-events.yaml`](../../contracts/asyncapi/nats-events.yaml) — каналы `creditsReserved`, `creditsRejected`, `creditsRefunded`.
+  * *Назначение в процессе:* спецификации разрабатываются до реализации и проверяются в CI (`Schemathesis`, `openapi-diff`, `AsyncAPI CLI`) на отсутствие расхождений с кодом (Spec-to-Code Drift Check); кодогенерация не применяется.
+* **Связанные ADR:** `ADR-002` (Polyglot Stack), `ADR-003` (NATS JetStream Backbone), `ADR-005` (Two-Vector Observability), `ADR-008` (Role + Entitlement), `ADR-010` (Victoria Stack).
 
 ### 1.1. Jobs To Be Done (JTBD) — Ценность и потребность
-* **Core Job (Сотрудник / Резидент коворкинга):**
+* **Core Job (Клиент, `client`):**
   > **Когда** я бронирую переговорную или отменяю бронь, **я хочу**, чтобы оплата и возврат кредитов происходили автоматически и прозрачно, а мой актуальный баланс и история операций были всегда доступны, **чтобы** не заниматься ручными переводами и быть уверенным в корректности расчетов.
-* **Financial Integrity Job (Финансовый контролер / CTO):**
+* **Financial Integrity Job (Бизнес-владелец, `business-owner`):**
   > **Когда** в распределенной системе происходят сетевые сбои, повторная доставка сообщений из брокера или параллельные попытки бронирования, **я хочу**, чтобы списание, резервирование и возврат кредитов были строго идемпотентными и исключали уход баланса в отрицательное значение, **чтобы** гарантировать абсолютную финансовую целостность без расхождений в учете.
 
 ### 1.2. Границы ответственности
@@ -51,13 +55,18 @@ flowchart LR
 | :--- | :--- |
 | **Wallet (Кошелек)** | Счет пользователя (`userId`), хранящий доступный остаток (`availableBalance`) и сумму, заблокированную под неподтвержденные брони (`reservedBalance`). |
 | **LedgerEntry (Проводка)** | Неизменяемая (append-only) запись об изменении баланса, привязанная к `bookingId` и `eventId` для аудита и идемпотентности. |
-| **Welcome Grant** | Стартовое начисление **1000.00 кредитов**, автоматически создаваемое при первом обращении нового пользователя. |
+| **Tariff (Тариф)** | Коммерческий план клиента: срок (`Monthly` — 30 дней, `Annual` — 365 дней) и минимальный депозит. Задаёт срок действия прав и скидку на депозит. |
+| **Deposit (Депозит)** | Внесённые клиентом кредиты на срок. Лимит клиента равен остатку депозита; истечение блокирует новые брони, но не отменяет подтверждённые (`BR-BIZ-01`, `BR-BIZ-02`). |
+| **SupportCase (Обращение)** | Спор или инцидент клиента: категория, причина, вложения, статус и резолюция. Единственный законный путь денежной компенсации (`BR-BIL-07`). |
 
 ### 2.2. Доменная модель (DDD) и жизненный цикл операций
 
 * **Aggregate Root:** `Wallet` (`id: UUIDv7`, `userId`, `availableBalance: Decimal`, `reservedBalance: Decimal`, `version: int64`).
 * **Entity:** `LedgerEntry` (`id: UUIDv7`, `walletId: UUIDv7`, `bookingId: UUIDv7`, `sourceEventId: UUIDv7`, `operationType`, `amount: Decimal`, `createdAt`).
-* **OperationType (Enum):** `WELCOME_GRANT`, `RESERVE`, `CAPTURE`, `REFUND`, `PENALTY_RETAINED`.
+* **Aggregate Root `Tariff`:** `id: UUIDv7`, `name` (`Monthly` | `Annual`), `termDays` (`30` | `365`), `minDeposit: Decimal`, `depositDiscount` (`0.10` для `Annual`).
+* **Aggregate Root `Deposit`:** `id: UUIDv7`, `userId`, `tariffId`, `principal: Decimal`, `remaining: Decimal`, `startsAt`, `validUntil`, `status` (`ACTIVE` | `EXPIRED`).
+* **Aggregate Root `SupportCase`:** `id: UUIDv7`, `userId`, `bookingId?`, `category` (`BILLING_DISPUTE` | `ACCESS_ISSUE` | `OTHER`), `reason`, `attachments: []Attachment`, `status` (`OPEN` | `IN_REVIEW` | `RESOLVED` | `REJECTED`), `resolution` (`action`, `amount`, `comment`, `resolvedBy`, `resolvedAt`).
+* **OperationType (Enum):** `DEPOSIT_ACTIVATION`, `RESERVE`, `CAPTURE`, `REFUND`, `PENALTY_RETAINED`, `COMPENSATION`.
 
 #### Диаграмма финансовых переходов по бронированию
 ```mermaid
@@ -74,14 +83,16 @@ stateDiagram-v2
 * **`BR-BIL-02` (Строгая идемпотентность операций):** Повторная доставка любого события из NATS (`domain.booking.requested` или `domain.booking.cancelled` с тем же `eventId`) не должна приводить к повторному списанию или повторному возврату средств.
 * **`BR-BIL-03` (Атомарность и блокировка счета):** Все операции изменения баланса выполняются в ACID-транзакции PostgreSQL 18 с пессимистической блокировкой строки кошелька (`SELECT ... FOR UPDATE`) или оптимистической проверкой версии (`version`), исключая двойную трату (Double Spending) при одновременном бронировании двух комнат.
 * **`BR-BIL-04` (Обработка возврата и штрафа):** При получении `domain.booking.cancelled` на счет пользователя зачисляется сумма `refundAmount`. Если `penaltyAmount > 0`, в журнале `ledger_entries` фиксируется информационная проводка `PENALTY_RETAINED` для прозрачности выписки пользователя и аналитики Data Mesh.
-* **`BR-BIL-05` (Ленивая инициализация кошелька):** Если пользователь впервые запрашивает баланс или создает первую бронь, кошелек создается автоматически с начислением `1000.00` кредитов (`WELCOME_GRANT`).
+* **`BR-BIL-05` (Депозит вместо стартового начисления):** Кошелёк клиента пополняется только активацией депозита по тарифу (`DEPOSIT_ACTIVATION`). Стартового начисления вне тарифа нет: лимит равен остатку депозита, и без активного депозита новые брони невозможны (`BR-BIZ-01`).
+* **`BR-BIL-06` (Признак VIP по депозиту):** При активации депозита с `principal >= VIP_DEPOSIT_THRESHOLD` (по умолчанию 20 000 кр.) клиент получает `vipAccess = true` на весь срок депозита; признак не пересчитывается по остатку (`BR-BIZ-03`, `ADR-008`). Billing публикует `domain.billing.tariff_activated`, `tariff_changed`, `tariff_expired`.
+* **`BR-BIL-07` (Компенсации только через обращение):** Денежная правка вне саги возможна только как резолюция `SupportCase` (`COMPENSATION`) в пределах лимитов оператора: `500` кр. за обращение и `2 000` кр. за календарный месяц. Резолюция фиксирует автора, основание и сумму; проводка ссылается на `caseId` (`BR-BIZ-06`).
 
 ### 2.4. Сценарии использования в формате BDD (Use Cases)
 
 ```gherkin
 Feature: Управление балансом кредитов и финансовыми проводками
 
-  Scenario: UC-BIL-01 Успешное списание кредитов при запросе бронирования (BR-BIL-01, BR-BIL-03)
+  Scenario: UC-BIL-01 Успешное списание кредитов при запросе бронирования (JTBD: O4, C1; BR-BIL-01, BR-BIL-03)
     Given у пользователя "user-1" есть кошелек с доступным балансом 500.00 кредитов
     When из NATS JetStream поступает событие "domain.booking.requested" на сумму 150.00 кредитов для bookingId "B-100"
     Then в одной транзакции PostgreSQL 18 баланс кошелька уменьшается до 350.00 кредитов
@@ -89,25 +100,46 @@ Feature: Управление балансом кредитов и финанс�
     And в таблицу outbox_events записывается событие "domain.billing.credits_reserved"
     And сервис подтверждает (ACK) сообщение в NATS
 
-  Scenario: UC-BIL-02 Отказ в резервировании при нехватке средств (BR-BIL-01)
+  Scenario: UC-BIL-02 Отказ в резервировании при нехватке средств (JTBD: O4; BR-BIL-01)
     Given у пользователя "user-1" доступный баланс составляет 80.00 кредитов
     When из NATS JetStream поступает событие "domain.booking.requested" на сумму 150.00 кредитов для bookingId "B-101"
     Then баланс кошелька остается неизменным (80.00 кредитов)
     And в таблицу outbox_events записывается событие "domain.billing.credits_rejected" с причиной "INSUFFICIENT_FUNDS"
 
-  Scenario: UC-BIL-03 Идемпотентная обработка дубликата события из NATS (BR-BIL-02)
+  Scenario: UC-BIL-03 Идемпотентная обработка дубликата события из NATS (JTBD: O4; BR-BIL-02)
     Given событие "domain.booking.requested" с eventId "E-555" уже было успешно обработано ранее
     When из NATS JetStream повторно поступает сообщение с eventId "E-555"
     Then сервис обнаруживает eventId "E-555" в таблице processed_events
     And не изменяет баланс кошелька повторно
     And подтверждает (ACK) сообщение в NATS
 
-  Scenario: UC-BIL-04 Частичный возврат кредитов при поздней отмене со штрафом (BR-BIL-04)
+  Scenario: UC-BIL-04 Частичный возврат кредитов при поздней отмене со штрафом (JTBD: C3, O4; BR-BIL-04)
     Given ранее по бронированию "B-100" было списано 150.00 кредитов
     When из NATS JetStream поступает событие "domain.booking.cancelled" с refundAmount = 75.00 и penaltyAmount = 75.00
     Then доступный баланс кошелька увеличивается на 75.00 кредитов
     And в ledger_entries фиксируются проводки REFUND (+75.00) и PENALTY_RETAINED (75.00)
     And в outbox_events публикуется событие "domain.billing.credits_refunded"
+
+  Scenario: UC-BIL-05 Активация депозита и признак VIP (JTBD: O0, M1; BR-BIL-05, BR-BIL-06)
+    Given клиент выбрал тариф "Annual" и внес 50 000 кредитов
+    When billing активирует депозит
+    Then создается кошелек с балансом 50 000 и проводка DEPOSIT_ACTIVATION
+    And публикуется "domain.billing.tariff_activated" с depositPrincipal = 50000 и vipAccess = true
+    And при депозите 5 000 кредитов vipAccess остается false
+
+  Scenario: UC-BIL-06 Резолюция обращения и компенсация (JTBD: A1, A2; BR-BIL-07)
+    Given оператор открыл обращение "BILLING_DISPUTE" по брони с удержанным штрафом
+    When он выносит резолюцию "вернуть 500 кредитов" с основанием "сбой замка"
+    Then в ledger_entries добавляется проводка COMPENSATION на +500 с автором и caseId
+    And обращение переходит в статус "RESOLVED"
+    And резолюция выше лимита 500 за обращение или 2000 за месяц отклоняется с кодом "COMPENSATION_LIMIT_EXCEEDED"
+
+  Scenario: UC-BIL-07 Истечение депозита (JTBD: O0; BR-BIL-05)
+    Given срок депозита клиента истек (validUntil < now)
+    When клиент пытается создать новую бронь
+    Then billing отклоняет резервирование с причиной "DEPOSIT_EXPIRED"
+    And уже подтвержденные брони остаются действительными
+    And публикуется "domain.billing.tariff_expired" для снятия vipAccess
 ```
 
 ---
@@ -116,12 +148,22 @@ Feature: Управление балансом кредитов и финанс�
 
 ### 3.1. Синхронные API (REST для Go BFF)
 
+* Эталонная спецификация: [`contracts/openapi/billing-openapi.yaml`](../../contracts/openapi/billing-openapi.yaml) — 2 операции (`GET /api/v1/wallets/me`, `POST /api/v1/wallets/{userId}/topup`); потребитель — `DS-01: BFF Gateway` (`GET /api/dashboard`, флаг `billingDegraded`).
+
 | Метод и путь | Описание | Доступ (JWT Role) | Коды ответа |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/wallets/me` | Текущий баланс и последние 20 проводок (`LedgerEntry`) пользователя | `employee`, `manager` | `200 OK`, `401` |
-| `POST /api/v1/wallets/{userId}/topup` | Пополнение баланса (административная ручка для демо/тестов) | `manager` | `200 OK`, `403`, `404` |
+| `GET /api/v1/tariffs` | Каталог тарифов: срок, минимальный депозит, скидка | `client`, `supervisor` | `200 OK` |
+| `POST /api/v1/deposits` | Активация депозита по тарифу; возвращает актуальный entitlement | `client` | `201 Created`, `400`, `403` |
+| `GET /api/v1/entitlements/me` | Права клиента: тариф, остаток депозита, `vipAccess`, квота AI | `client` | `200 OK`, `401` |
+| `GET /api/v1/wallets/me` | Текущий баланс и последние 20 проводок (`LedgerEntry`) | `client` | `200 OK`, `401` |
+| `POST /api/v1/wallets/{userId}/topup` | Пополнение в пределах лимита оператора (демо/тесты) | `supervisor` | `200 OK`, `403`, `404`, `422` |
+| `GET /api/v1/support-cases` | Обращения клиента и их статусы | `client`, `supervisor` | `200 OK` |
+| `POST /api/v1/support-cases` | Подача обращения: категория, причина, вложения | `client`, `supervisor` | `201 Created`, `400` |
+| `POST /api/v1/support-cases/{id}/resolve` | Резолюция оператора «вернуть / отказать» с основанием | `supervisor` | `200 OK`, `403`, `422` |
 
 ### 3.2. Асинхронные контракты (EDA — NATS JetStream)
+* Эталонная спецификация: [`contracts/asyncapi/nats-events.yaml`](../../contracts/asyncapi/nats-events.yaml) — каналы `bookingRequested`, `bookingCancelled` (потребляемые) и `creditsReserved`, `creditsRejected`, `creditsRefunded` (публикуемые); проверка обратной совместимости схем в CI (`AsyncAPI CLI`).
+
 Все сообщения содержат обязательные NATS Headers: `traceparent`, `tracestate`, `event-id` (`UUIDv7`), `event-type`, `occurred-at`.
 
 #### Потребляемые сообщения (Consumed — Shared Durable Pull Consumer)
@@ -161,6 +203,20 @@ Feature: Управление балансом кредитов и финанс�
      "newBalance": 425.00
    }
    ```
+4. **Событие `domain.billing.tariff_activated`** (потребляется `Booking` и `AI Concierge ACL` для проекции entitlement)
+   ```json
+   {
+     "eventId": "019404ba-0c01-7000-8000-000000000021",
+     "userId": "keycloak-sub-uuid",
+     "tariff": "Annual",
+     "depositPrincipal": 50000.00,
+     "validUntil": "2027-12-25T00:00:00Z",
+     "vipAccess": true,
+     "aiRequestsPerMinute": 20
+   }
+   ```
+5. **Событие `domain.billing.tariff_changed`** — пополнение депозита до порога или смена тарифа; те же поля.
+6. **Событие `domain.billing.tariff_expired`** — срок депозита истёк; `vipAccess` снимается, подтверждённые брони остаются.
 
 ---
 
@@ -173,12 +229,14 @@ Feature: Управление балансом кредитов и финанс�
   * `outbox_events` (`id UUID PRIMARY KEY`, `aggregate_id UUID NOT NULL`, `subject VARCHAR(128) NOT NULL`, `payload JSONB NOT NULL`, `headers JSONB NOT NULL`, `status VARCHAR(16) NOT NULL`, `created_at TIMESTAMPTZ NOT NULL`).
   * `processed_events` (`event_id UUID PRIMARY KEY`, `consumer_name VARCHAR(64) NOT NULL`, `processed_at TIMESTAMPTZ NOT NULL`).
 * **Конкурентность:** При обработке события из NATS выполняется `SELECT * FROM wallets WHERE user_id = $1 FOR UPDATE` внутри транзакции `pgx.Tx`, что сериализует параллельные операции по одному кошельку без конфликтов между репликами сервиса.
+* **Таблицы тарифов и депозитов:** `tariffs` (`id UUID PRIMARY KEY`, `name VARCHAR(32)`, `term_days INT`, `min_deposit NUMERIC(12,2)`, `deposit_discount NUMERIC(4,2)`); `deposits` (`id UUID PRIMARY KEY`, `user_id VARCHAR(64) NOT NULL`, `tariff_id UUID NOT NULL REFERENCES tariffs(id)`, `principal NUMERIC(12,2) NOT NULL`, `remaining NUMERIC(12,2) NOT NULL CHECK (remaining >= 0)`, `starts_at TIMESTAMPTZ NOT NULL`, `valid_until TIMESTAMPTZ NOT NULL`, `status VARCHAR(16) NOT NULL`). Один активный депозит на клиента — частичный уникальный индекс по `user_id` где `status = 'ACTIVE'`.
+* **Обращения:** `support_cases` (`id UUID PRIMARY KEY`, `user_id VARCHAR(64) NOT NULL`, `booking_id UUID`, `category VARCHAR(32) NOT NULL`, `reason TEXT NOT NULL`, `status VARCHAR(16) NOT NULL`, `resolution_action VARCHAR(16)`, `resolution_amount NUMERIC(12,2)`, `resolution_comment TEXT`, `resolved_by VARCHAR(64)`, `resolved_at TIMESTAMPTZ`, `created_at TIMESTAMPTZ NOT NULL`); `support_case_attachments` (`id UUID PRIMARY KEY`, `case_id UUID NOT NULL REFERENCES support_cases(id)`, `file_name TEXT NOT NULL`, `content_type TEXT NOT NULL`, `size_bytes INT NOT NULL`, `storage_path TEXT NOT NULL`, `created_at TIMESTAMPTZ NOT NULL`). Вложения — до 5 МБ, allowlist типов, хранение 90 дней (`I-7`).
 
 ---
 
 ## 5. Безопасность и управление доступом
 * **Аутентификация:** Валидация Bearer JWT от Keycloak по JWKS для синхронных REST-запросов от BFF.
-* **Авторизация:** Пользователь видит только свой кошелек (`user_id == jwt.sub`). Эндпоинт ручного пополнения `/topup` защищен проверкой роли `manager`.
+* **Авторизация:** Пользователь видит только свой кошелек (`user_id == jwt.sub`). Эндпоинт ручного пополнения `/topup` защищен проверкой роли `supervisor` и лимитов компенсаций (`BR-BIL-07`).
 * **Защита PII:** В БД и логах хранится только обезличенный `user_id` (`sub` из Keycloak).
 
 ---
@@ -222,7 +280,10 @@ Feature: Управление балансом кредитов и финанс�
 * **Интеграционные тесты (`testcontainers-go`):**
   * Поднятие **PostgreSQL 18** (`postgres:18-alpine`) и **NATS JetStream**: конкурентный запуск 20 горутин с запросами на списание с одного кошелька (проверка `SELECT FOR UPDATE` и защиты от отрицательного баланса) и тест на повторную доставку одного и того же `eventId` (`UC-BIL-03`).
 * **Definition of Done (DoD):**
-  * Все BDD-сценарии (`UC-BIL-01`..`UC-BIL-04`) покрыты тестами; финансовый журнал сходится с балансами; сквозной трейс от SPA до `Billing Service` и обратно в `Booking Service` виден в Grafana.
+  * Все BDD-сценарии (`UC-BIL-01`..`UC-BIL-07`) покрыты тестами; финансовый журнал сходится с балансами (`wallet.available == Σledger`); сквозной трейс от SPA до `Billing Service` и обратно в `Booking Service` виден в Grafana.
+  * Активация депозита публикует entitlement-событие, и `vipAccess` совпадает с правилом порога (`BR-BIL-06`).
+  * Компенсация без резолюции обращения невозможна; лимиты оператора проверяются на уровне домена (`BR-BIL-07`).
+  * Истёкший депозит блокирует новые брони, но не отменяет подтверждённые.
 
 ---
 
@@ -232,7 +293,7 @@ Feature: Управление балансом кредитов и финанс�
 | Переменная | Описание | Default (`compose`) | Default (`k8s` Minikube) |
 | :--- | :--- | :--- | :--- |
 | `SERVER_PORT` | HTTP-порт сервиса | `8080` | `8080` |
-| `POSTGRES_DSN` | Строка подключения к PostgreSQL 18 | `postgres://billing:billing@postgres:5432/billing_db?sslmode=disable` | `postgres://billing:billing@pg-billing:5432/billing_db?sslmode=disable` |
+| `POSTGRES_DSN` | Строка подключения к PostgreSQL 18 (внешний инстанс на хосте) | `postgres://billing:billing@host.docker.internal:5432/billing_db?sslmode=disable` | вне рамок демо (кластерный PG не поставляется) |
 | `NATS_URL` | Адрес брокера/кластера NATS | `nats://nats:4222` | `nats://nats-0.nats-headless:4222,nats://nats-1.nats-headless:4222,nats://nats-2.nats-headless:4222` |
 | `KEYCLOAK_JWKS_URL` | JWKS-эндпоинт Keycloak | `http://keycloak:8080/realms/coworking/protocol/openid-connect/certs` | `http://keycloak.coworking.svc:8080/realms/coworking/protocol/openid-connect/certs` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Адрес OTel Collector | `http://otel-collector:4317` | `http://otel-collector.observability.svc:4317` |

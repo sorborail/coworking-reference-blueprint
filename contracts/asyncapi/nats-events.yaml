@@ -1,0 +1,362 @@
+asyncapi: 3.0.0
+info:
+  title: Coworking Event-Driven Backbone (NATS JetStream)
+  version: 1.0.0
+  description: >
+    Unified event and command contract across Booking (Java 25), Billing (Go 1.27),
+    BFF (Go 1.27), SmartLock ACL (Rust 1.99), AI Concierge ACL (Rust 1.99), and Data Mesh (NiFi).
+
+servers:
+  local:
+    host: nats:4222
+    protocol: nats
+    description: Local NATS JetStream server
+
+channels:
+  bookingRequested:
+    address: domain.booking.requested
+    description: Stream DOMAIN_EVENTS - Emitted when a booking is created in PENDING_PAYMENT
+    x-stream: DOMAIN_EVENTS
+    x-owner: DS-02
+    x-durable: booking-billing-consumer
+    messages:
+      BookingRequested:
+        $ref: "#/components/messages/BookingRequested"
+  bookingCancelled:
+    address: domain.booking.cancelled
+    description: Stream DOMAIN_EVENTS - Emitted on user cancellation or compensation
+    x-stream: DOMAIN_EVENTS
+    x-owner: DS-02
+    x-durable: billing-booking-consumer
+    messages:
+      BookingCancelled:
+        $ref: "#/components/messages/BookingCancelled"
+  creditsReserved:
+    address: domain.billing.credits_reserved
+    description: Stream DOMAIN_EVENTS - Emitted by Billing when credits are captured
+    x-stream: DOMAIN_EVENTS
+    x-owner: DS-03
+    x-durable: booking-billing-consumer
+    messages:
+      CreditsReserved:
+        $ref: "#/components/messages/CreditsReserved"
+  creditsRejected:
+    address: domain.billing.credits_rejected
+    description: Stream DOMAIN_EVENTS - Emitted by Billing on insufficient funds
+    x-stream: DOMAIN_EVENTS
+    x-owner: DS-03
+    x-durable: booking-billing-consumer
+    messages:
+      CreditsRejected:
+        $ref: "#/components/messages/CreditsRejected"
+  creditsRefunded:
+    address: domain.billing.credits_refunded
+    description: Stream DOMAIN_EVENTS - Emitted by Billing after refund processing
+    x-stream: DOMAIN_EVENTS
+    x-owner: DS-03
+    x-durable: datamesh-nifi-consumer
+    messages:
+      CreditsRefunded:
+        $ref: "#/components/messages/CreditsRefunded"
+  tariffActivated:
+    address: domain.billing.tariff_activated
+    description: Stream DOMAIN_EVENTS - Emitted by Billing when a deposit is activated; the single source of the entitlement projection (ADR-008)
+    x-owner: DS-03
+    x-stream: DOMAIN_EVENTS
+    x-durable: booking-entitlement-consumer
+    messages:
+      TariffActivated:
+        $ref: "#/components/messages/TariffActivated"
+  tariffChanged:
+    address: domain.billing.tariff_changed
+    description: Stream DOMAIN_EVENTS - Emitted when a deposit is topped up or the tariff changes; vipAccess is recalculated (BR-BIL-06)
+    x-owner: DS-03
+    x-durable: booking-entitlement-consumer
+    x-stream: DOMAIN_EVENTS
+    messages:
+      TariffChanged:
+        $ref: "#/components/messages/TariffChanged"
+  tariffExpired:
+    address: domain.billing.tariff_expired
+    description: Stream DOMAIN_EVENTS - Emitted when the deposit term ends; vipAccess is revoked, confirmed bookings stay valid
+    x-owner: DS-03
+    x-durable: booking-entitlement-consumer
+    x-stream: DOMAIN_EVENTS
+    messages:
+      TariffExpired:
+        $ref: "#/components/messages/TariffExpired"
+  smartlockGeneratePin:
+    address: external.smartlock.cmd.generate_pin
+    description: Stream EXTERNAL_INTEGRATIONS - Command to Rust SmartLock ACL
+    x-stream: EXTERNAL_INTEGRATIONS
+    x-owner: DS-04
+    x-dlq: external.smartlock.dlq
+    messages:
+      GeneratePinCommand:
+        $ref: "#/components/messages/GeneratePinCommand"
+  smartlockPinGenerated:
+    address: external.smartlock.evt.pin_generated
+    description: Stream EXTERNAL_INTEGRATIONS - Event from Rust SmartLock ACL
+    x-stream: EXTERNAL_INTEGRATIONS
+    x-owner: DS-04
+    messages:
+      PinGeneratedEvent:
+        $ref: "#/components/messages/PinGeneratedEvent"
+  smartlockPinFailed:
+    address: external.smartlock.evt.pin_failed
+    description: Stream EXTERNAL_INTEGRATIONS - Emitted when vendor retries are exhausted
+    x-stream: EXTERNAL_INTEGRATIONS
+    x-owner: DS-04
+    messages:
+      PinFailedEvent:
+        $ref: "#/components/messages/PinFailedEvent"
+  smartlockPinRevoked:
+    address: external.smartlock.evt.pin_revoked
+    description: Stream EXTERNAL_INTEGRATIONS - Emitted after revoking PIN on cancellation
+    x-stream: EXTERNAL_INTEGRATIONS
+    x-owner: DS-04
+    messages:
+      PinRevokedEvent:
+        $ref: "#/components/messages/PinRevokedEvent"
+  aiRecommendCmd:
+    address: external.ai.cmd.recommend
+    description: Stream EXTERNAL_INTEGRATIONS - AI room recommendation request from BFF
+    x-stream: EXTERNAL_INTEGRATIONS
+    x-owner: DS-05
+    messages:
+      AiRecommendCommand:
+        $ref: "#/components/messages/AiRecommendCommand"
+  aiStatusStream:
+    address: external.ai.evt.status.{userId}
+    description: Ephemeral Core NATS subject for streaming AI progress to BFF SSE
+    x-stream: CORE_NATS
+    x-owner: DS-05
+    x-durable: bff-sse-consumer (per replica)
+    parameters:
+      userId:
+        description: Keycloak subject ID
+    messages:
+      AiStatusEvent:
+        $ref: "#/components/messages/AiStatusEvent"
+
+components:
+  schemas:
+    StandardHeaders:
+      type: object
+      required: [traceparent, event-id, event-type, occurred-at]
+      properties:
+        traceparent:
+          type: string
+        tracestate:
+          type: string
+        event-id:
+          type: string
+          format: uuid
+          description: UUIDv7 identifier used for consumer idempotency
+        event-type:
+          type: string
+        occurred-at:
+          type: string
+          format: date-time
+
+  messages:
+    BookingRequested:
+      headers:
+        $ref: "#/components/schemas/StandardHeaders"
+      payload:
+        type: object
+        required: [eventId, bookingId, userId, roomId, roomTier, slotStart, slotEnd, totalPrice]
+        properties:
+          eventId: { type: string, format: uuid }
+          bookingId: { type: string, format: uuid }
+          userId: { type: string }
+          roomId: { type: string, format: uuid }
+          roomTier: { type: string, enum: [STANDARD, VIP] }
+          slotStart: { type: string, format: date-time }
+          slotEnd: { type: string, format: date-time }
+          totalPrice: { type: number }
+
+    BookingCancelled:
+      headers:
+        $ref: "#/components/schemas/StandardHeaders"
+      payload:
+        type: object
+        required: [eventId, bookingId, userId, reason, originalPrice, refundAmount, penaltyAmount, cancelledAt]
+        properties:
+          eventId: { type: string, format: uuid }
+          bookingId: { type: string, format: uuid }
+          userId: { type: string }
+          reason: { type: string }
+          originalPrice: { type: number }
+          refundAmount: { type: number }
+          penaltyAmount: { type: number }
+          cancelledAt: { type: string, format: date-time }
+
+    CreditsReserved:
+      headers:
+        $ref: "#/components/schemas/StandardHeaders"
+      payload:
+        type: object
+        required: [eventId, bookingId, userId, amount, remainingBalance]
+        properties:
+          eventId: { type: string, format: uuid }
+          bookingId: { type: string, format: uuid }
+          userId: { type: string }
+          amount: { type: number }
+          remainingBalance: { type: number }
+
+    CreditsRejected:
+      headers:
+        $ref: "#/components/schemas/StandardHeaders"
+      payload:
+        type: object
+        required: [eventId, bookingId, userId, requestedAmount, availableBalance, reason]
+        properties:
+          eventId: { type: string, format: uuid }
+          bookingId: { type: string, format: uuid }
+          userId: { type: string }
+          requestedAmount: { type: number }
+          availableBalance: { type: number }
+          reason: { type: string }
+
+    CreditsRefunded:
+      headers:
+        $ref: "#/components/schemas/StandardHeaders"
+      payload:
+        type: object
+        required: [eventId, bookingId, userId, refundAmount, penaltyRetained, newBalance]
+        properties:
+          eventId: { type: string, format: uuid }
+          bookingId: { type: string, format: uuid }
+          userId: { type: string }
+          refundAmount: { type: number }
+          penaltyRetained: { type: number }
+          newBalance: { type: number }
+
+    GeneratePinCommand:
+      headers:
+        $ref: "#/components/schemas/StandardHeaders"
+      payload:
+        type: object
+        required: [commandId, bookingId, roomId, validFrom, validUntil]
+        properties:
+          commandId: { type: string, format: uuid }
+          bookingId: { type: string, format: uuid }
+          roomId: { type: string, format: uuid }
+          validFrom: { type: string, format: date-time }
+          validUntil: { type: string, format: date-time }
+
+    PinGeneratedEvent:
+      headers:
+        $ref: "#/components/schemas/StandardHeaders"
+      payload:
+        type: object
+        required: [eventId, bookingId, roomId, pinCode, generatedAt]
+        properties:
+          eventId: { type: string, format: uuid }
+          bookingId: { type: string, format: uuid }
+          roomId: { type: string, format: uuid }
+          pinCode: { type: string }
+          generatedAt: { type: string, format: date-time }
+
+    PinFailedEvent:
+      headers:
+        $ref: "#/components/schemas/StandardHeaders"
+      payload:
+        type: object
+        required: [eventId, bookingId, reason, attempts, failedAt]
+        properties:
+          eventId: { type: string, format: uuid }
+          bookingId: { type: string, format: uuid }
+          reason: { type: string }
+          attempts: { type: integer }
+          failedAt: { type: string, format: date-time }
+
+    PinRevokedEvent:
+      headers:
+        $ref: "#/components/schemas/StandardHeaders"
+      payload:
+        type: object
+        required: [eventId, bookingId, revokedAt]
+        properties:
+          eventId: { type: string, format: uuid }
+          bookingId: { type: string, format: uuid }
+          revokedAt: { type: string, format: date-time }
+
+    AiRecommendCommand:
+      headers:
+        $ref: "#/components/schemas/StandardHeaders"
+      payload:
+        type: object
+        required: [correlationId, userId, userRole, userQuery, targetDate, availableRooms]
+        properties:
+          correlationId: { type: string, format: uuid }
+          userId: { type: string }
+          userRole: { type: string, enum: [client, supervisor, business-owner, platform-operator] }
+          userQuery: { type: string }
+          targetDate: { type: string, format: date }
+          availableRooms:
+            type: array
+            items:
+              type: object
+
+    AiStatusEvent:
+      payload:
+        type: object
+        required: [correlationId, status, stepMessage]
+        properties:
+          correlationId: { type: string, format: uuid }
+          status: { type: string, enum: [analyzing, recommendation_ready, fallback] }
+          stepMessage: { type: string }
+          draft:
+            type: ["object", "null"]
+            properties:
+              roomId: { type: string, format: uuid }
+              roomName: { type: string }
+              slotStart: { type: string, format: date-time }
+              slotEnd: { type: string, format: date-time }
+              estimatedPrice: { type: number }
+              reasoning: { type: string }
+          fallbackReason:
+            type: ["string", "null"]
+
+    TariffActivated:
+      headers:
+        $ref: "#/components/schemas/StandardHeaders"
+      payload:
+        type: object
+        required: [eventId, userId, tariff, depositPrincipal, validUntil, vipAccess, aiRequestsPerMinute]
+        properties:
+          eventId: { type: string, format: uuid }
+          userId: { type: string }
+          tariff: { type: string, enum: [Monthly, Annual] }
+          depositPrincipal: { type: number }
+          validUntil: { type: string, format: date-time }
+          vipAccess: { type: boolean }
+          aiRequestsPerMinute: { type: integer }
+
+    TariffChanged:
+      headers:
+        $ref: "#/components/schemas/StandardHeaders"
+      payload:
+        type: object
+        required: [eventId, userId, tariff, depositPrincipal, validUntil, vipAccess, aiRequestsPerMinute]
+        properties:
+          eventId: { type: string, format: uuid }
+          userId: { type: string }
+          tariff: { type: string, enum: [Monthly, Annual] }
+          depositPrincipal: { type: number }
+          validUntil: { type: string, format: date-time }
+          vipAccess: { type: boolean }
+          aiRequestsPerMinute: { type: integer }
+
+    TariffExpired:
+      headers:
+        $ref: "#/components/schemas/StandardHeaders"
+      payload:
+        type: object
+        required: [eventId, userId, expiredAt]
+        properties:
+          eventId: { type: string, format: uuid }
+          userId: { type: string }
+          expiredAt: { type: string, format: date-time }

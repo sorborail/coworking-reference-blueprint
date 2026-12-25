@@ -2,17 +2,21 @@
 
 ## 1. Паспорт и бизнес-контекст
 * **ID документа:** `DS-01`
-* **Версия / Статус:** `1.1` | `Approved`
+* **Версия / Статус:** `1.2` | `Approved`
 * **Владелец (Bounded Context):** `Edge & Identity Gateway` (Supporting / Perimeter)
-* **Технологический стек:** Go 1.24+, `net/http` (стандартный роутер Go 1.22+ с паттернами) / `chi`, Valkey 8 (`rueidis` с поддержкой Sentinel Failover), Keycloak (OIDC / OAuth2 Authorization Code + PKCE), NATS JetStream (`nats.go` для SSE-стриминга), OpenTelemetry Go SDK (OTel SemConv).
-* **Связанные ADR:** `ADR-001` (Token Handler BFF Pattern), `ADR-002` (Polyglot Stack), `ADR-005` (Two-Vector Observability).
+* **Технологический стек:** Go 1.27+, `net/http` (стандартный роутер Go 1.22+ с паттернами) / `chi`, Valkey 8 (`rueidis` с поддержкой Sentinel Failover), Keycloak (OIDC / OAuth2 Authorization Code + PKCE), NATS JetStream (`nats.go` для SSE-стриминга), OpenTelemetry Go SDK (OTel SemConv).
+* **Контракты (Принцип API-First / Event-First):**
+  * Синхронный контракт (владелец): [`contracts/openapi/bff-openapi.yaml`](../../contracts/openapi/bff-openapi.yaml)
+  * Асинхронный контракт (владелец каналов AI ↔ браузер): [`contracts/asyncapi/nats-events.yaml`](../../contracts/asyncapi/nats-events.yaml) — каналы `aiRecommendCmd`, `aiStatusStream`.
+  * *Назначение в процессе:* спецификации разрабатываются до реализации и проверяются в CI (`Schemathesis`, `openapi-diff`, `AsyncAPI CLI`) на отсутствие расхождений с кодом (Spec-to-Code Drift Check); кодогенерация не применяется.
+* **Связанные ADR:** `ADR-001` (Token Handler BFF Pattern), `ADR-002` (Polyglot Stack), `ADR-005` (Two-Vector Observability), `ADR-008` (Role + Entitlement), `ADR-009` (Thin BFF), `ADR-010` (Victoria Stack).
 
 ### 1.1. Jobs To Be Done (JTBD) — Ценность и потребность
-* **Core Job (Пользователь React SPA):**
+* **Core Job (Клиент, `client`):**
   > **Когда** я открываю веб-приложение коворкинга для бронирования переговорной или проверки баланса, **я хочу** безопасно войти через единую учетную запись и получать актуальные данные о комнатах, бронях и статусе AI-подбора в реальном времени, **чтобы** не вводить пароли повторно и не обновлять страницу вручную в ожидании ответа системы.
-* **Security Job (Инженер информационной безопасности / CTO):**
+* **Security Job (Бизнес-владелец, `business-owner`):**
   > **Когда** фронтенд-приложение (SPA) работает в браузере пользователя, **я хочу**, чтобы JWT-токены (`access_token` и `refresh_token`) никогда не попадали в `localStorage`, `sessionStorage` или JavaScript-код браузера, **чтобы** полностью исключить риск кражи токенов при XSS-атаках.
-* **Operational Job (Разработчик фронтенда / Архитектор):**
+* **Operational Job (Продуктовая команда, `platform-operator`):**
   > **Когда** экрану «Мои бронирования» или «Умный AI-консьерж» требуются данные сразу из нескольких микросервисов и брокера событий, **я хочу**, чтобы BFF агрегировал ответы и транслировал асинхронные события через SSE, **чтобы** клиентский код оставался простым и не знал о внутренней топологии микросервисов и NATS.
 
 ### 1.2. Границы ответственности
@@ -20,11 +24,12 @@
   * Реализация паттерна **OAuth2 Token Handler (Confidential Client)**: проведение Authorization Code Flow + PKCE с Keycloak, хранение токенов в Valkey по непрозрачному `session_id` (`UUIDv7`), выдача и ротация `HttpOnly; Secure; SameSite=Strict` сессионных cookie, прозрачный рефреш протухшего `access_token`.
   * Проксирование запросов от React SPA во внутренние сервисы (`Booking Service`, `Billing Service`) с инъекцией заголовка `Authorization: Bearer <access_token>` и продолжением сквозного W3C `traceparent`, приходящего от SPA.
   * API Composition (агрегация): объединение списка бронирований из `Booking Service` и текущего баланса пользователя из `Billing Service` в единый ответ для дашборда.
-  * Трансляция асинхронного прогресса работы AI-консьержа (Очередь 3) из NATS JetStream в браузер по протоколу **Server-Sent Events (SSE)** и защита AI-эндпоинта с помощью Rate Limiting.
+  * Трансляция асинхронного прогресса работы AI-консьержа (Очередь 3) из NATS JetStream в браузер по протоколу **Server-Sent Events (SSE)**. Квота AI-подбора и rate limiting в периметре не реализуются: это ответственность `DS-05` (`BR-AI-06`), BFF только пробрасывает отказ `429` (`ADR-009`).
 * **Out of Scope (Делегировано соседним контекстам):**
   * Валидация доменных правил бронирования и расчет штрафов (делегировано `DS-02: Booking Service`).
   * Хранение учетных записей, паролей и управление ролями (делегировано `Keycloak`).
   * Прямой вызов внешних LLM или API умных замков (делегировано Rust ACL-адаптерам).
+  * Квоты и rate limiting AI-подбора, расчёт цен и штрафов, фильтрация каталога по entitlement (делегировано `DS-02`, `DS-03`, `DS-05`; принцип тонкого периметра — `ADR-009`).
 
 ### 1.3. Контекстная диаграмма (C4)
 ```mermaid
@@ -67,7 +72,7 @@ flowchart LR
 * **Entity `UserSession` (хранится в Valkey в формате JSON / Hash):**
   * `sessionId: UUIDv7` (ключ в Valkey: `session:<sessionId>`).
   * `userId: String` (клеймо `sub` из Keycloak).
-  * `roles: []String` (`employee`, `manager`).
+  * `roles: []String` (`client`, `supervisor`, `business-owner`, `platform-operator`).
   * `accessToken: String`, `refreshToken: String`.
   * `accessTokenExpiresAt: Instant`, `refreshTokenExpiresAt: Instant`.
 * **Transient State `OAuthLoginState` (TTL 5 минут в Valkey):**
@@ -91,7 +96,7 @@ stateDiagram-v2
 * **`BR-EDGE-02` (Защита от CSRF):** Все мутирующие запросы от SPA (`POST`, `PUT`, `DELETE`) обязаны содержать кастомный заголовок `X-Requested-With: XMLHttpRequest` (или CSRF-токен, привязанный к сессии), что в связке с `SameSite=Strict` блокирует межсайтовую подделку запросов.
 * **`BR-EDGE-03` (Прозрачное обновление токена):** Если до истечения `access_token` осталось менее **30 секунд**, BFF перед проксированием запроса синхронно обновляет пару токенов в Keycloak по `refresh_token` (с распределенной блокировкой в Valkey по `sessionId`, чтобы избежать гонки при параллельных запросах от SPA).
 * **`BR-EDGE-04` (Отказоустойчивая агрегация дашборда):** При запросе сводного экрана `GET /api/dashboard` BFF параллельно опрашивает `Booking Service` и `Billing Service`. Если `Billing Service` недоступен или превышает таймаут (500 мс), BFF возвращает список бронирований с флагом `billingDegraded: true` и `balance: null` (Partial Response), не ломая весь экран.
-* **`BR-EDGE-05` (Rate Limiting для AI-консьержа):** Запросы на подбор переговорной через LLM (`POST /api/concierge/recommend`) ограничены лимитом: **5 запросов в минуту** для роли `employee` и **20 запросов в минуту** для роли `manager` (счетчик в Valkey).
+* **`BR-EDGE-05` (Прозрачный проброс доменных отказов):** BFF не переинтерпретирует отказы домена (`403`, `409`, `422`, `429`) и не подменяет их тексты: клиент получает код и тело ошибки от сервиса-владельца. Квота AI-подбора живёт в `DS-05` (`BR-AI-06`), VIP-доступ — в `DS-02` (`BR-04`).
 * **`BR-EDGE-06` (Санитизация клиентского контекста трассировки):** BFF принимает W3C заголовок `traceparent` от React SPA (`@opentelemetry/sdk-trace-web`), валидирует его формат и продолжает клиентский распределенный трейс. Если заголовок отсутствует или поврежден, BFF генерирует новый корректный корневой спан, защищая пайплайн телеметрии от некорректных данных.
 
 ### 2.4. Сценарии использования в формате BDD (Use Cases)
@@ -99,7 +104,7 @@ stateDiagram-v2
 ```gherkin
 Feature: Аутентификация Token Handler, агрегация API и SSE-стриминг в BFF
 
-  Scenario: UC-BFF-01 Успешный вход пользователя через Keycloak (BR-EDGE-01)
+  Scenario: UC-BFF-01 Успешный вход клиента через Keycloak (JTBD: C0; BR-EDGE-01)
     Given пользователь открывает SPA без активной сессионной cookie
     When браузер переходит на "GET /auth/login"
     Then BFF генерирует PKCE code_verifier и state, сохраняет их в Valkey с TTL 5 минут
@@ -109,7 +114,7 @@ Feature: Аутентификация Token Handler, агрегация API и S
     And сохраняет токены в Valkey под новым идентификатором UUIDv7
     And устанавливает куку "coworking_sid" с флагами "HttpOnly; Secure; SameSite=Strict" без передачи JWT в теле ответа
 
-  Scenario: UC-BFF-02 Проксирование запроса с прозрачным рефрешем токена и клиентским traceparent (BR-EDGE-03, BR-EDGE-06)
+  Scenario: UC-BFF-02 Проксирование запроса с прозрачным рефрешем токена и клиентским traceparent (JTBD: C1; BR-EDGE-03, BR-EDGE-06)
     Given у пользователя есть валидная кука "coworking_sid"
     And срок действия access_token в Valkey истекает через 10 секунд
     When React SPA отправляет "POST /api/bookings" с заголовком "X-Requested-With: XMLHttpRequest" и валидным "traceparent" от OTel Web SDK
@@ -118,18 +123,19 @@ Feature: Аутентификация Token Handler, агрегация API и S
     And проксирует запрос в Booking Service с новым "Authorization: Bearer <new_jwt>" и обновленным "traceparent"
     And возвращает ответ Booking Service клиенту
 
-  Scenario: UC-BFF-03 Агрегация дашборда при частичной деградации (BR-EDGE-04)
-    Given пользователь авторизован с ролью "employee"
+  Scenario: UC-BFF-03 Агрегация дашборда при частичной деградации (JTBD: C1, M2; BR-EDGE-04)
+    Given клиент авторизован с тарифом STANDARD (`vipAccess: false`)
     And Booking Service отвечает за 20 мс списком из 2 бронирований
     And Billing Service не отвечает в течение таймаута 500 мс
     When SPA запрашивает "GET /api/dashboard"
     Then BFF возвращает HTTP 200 OK со списком из 2 бронирований, "balance": null и "billingDegraded": true
 
-  Scenario: UC-BFF-04 Потоковая доставка статуса работы AI-консьержа через SSE (Очередь 3)
+  Scenario: UC-BFF-04 Потоковая доставка статуса работы AI-консьержа через SSE (JTBD: C1; Очередь 3)
     Given пользователь авторизован и открыл SSE-подключение "GET /api/concierge/stream"
     When пользователь отправляет запрос "POST /api/concierge/recommend" с текстом "Нужна тихая комната завтра на час" и клиентским "traceparent"
-    Then BFF проверяет Rate Limit в Valkey (BR-EDGE-05), публикует команду в NATS с correlationId (UUIDv7) и прокинутым "traceparent"
+    Then BFF публикует команду в NATS с correlationId (UUIDv7) и прокинутым "traceparent", не проверяя квоту самостоятельно
     And возвращает HTTP 202 Accepted с correlationId
+    And при превышении квоты AI ACL отвечает 429, который BFF пробрасывает без интерпретации (BR-EDGE-05, BR-AI-06)
     When Rust AI Adapter публикует события прогресса в NATS ("analyzing", "recommendation_ready")
     Then BFF мгновенно транслирует их в открытый SSE-поток конкретного пользователя
 ```
@@ -140,6 +146,8 @@ Feature: Аутентификация Token Handler, агрегация API и S
 
 ### 3.1. Синхронные API (REST & SSE для React SPA)
 
+* Эталонная спецификация: [`contracts/openapi/bff-openapi.yaml`](../../contracts/openapi/bff-openapi.yaml) — 9 операций (`/auth/login`, `/auth/callback`, `/auth/logout`, `/api/me`, `/api/dashboard`, `/api/bookings`, `/api/bookings/{id}/cancel`, `/api/concierge/recommend`, `/api/concierge/stream`). Владелец контракта — этот документ, потребитель — `DS-07: Web SPA`.
+
 | Метод и путь | Описание | Доступ | Коды ответа |
 | :--- | :--- | :--- | :--- |
 | `GET /auth/login` | Инициация OAuth2 Authorization Code + PKCE редиректа на Keycloak | Public | `302 Found` |
@@ -149,10 +157,11 @@ Feature: Аутентификация Token Handler, агрегация API и S
 | `GET /api/dashboard` | Агрегированный ответ: доступные комнаты + мои брони + баланс кредитов | Authenticated | `200 OK`, `401` |
 | `POST /api/bookings` | Проксирование создания брони в `Booking Service` | Authenticated | `202`, `400`, `403`, `409` |
 | `POST /api/bookings/{id}/cancel` | Проксирование отмены брони в `Booking Service` | Authenticated | `200`, `403`, `404`, `422` |
-| `POST /api/concierge/recommend` | Запуск асинхронного AI-подбора комнаты (Очередь 3) | Authenticated | `202 Accepted`, `429 Too Many Requests` |
+| `POST /api/concierge/recommend` | Запуск асинхронного AI-подбора (квота проверяется в AI ACL, Очередь 3) | Authenticated | `202 Accepted`, `429 Too Many Requests` |
 | `GET /api/concierge/stream` | SSE-поток (`text/event-stream`) со статусами и результатом AI-подбора | Authenticated | `200 OK (Stream)`, `401` |
 
 ### 3.2. Асинхронные контракты (NATS JetStream — Очередь 3)
+* Эталонная спецификация: [`contracts/asyncapi/nats-events.yaml`](../../contracts/asyncapi/nats-events.yaml) — каналы `aiRecommendCmd` (`external.ai.cmd.recommend`) и `aiStatusStream` (`external.ai.evt.status.{userId}`); проверка обратной совместимости схем выполняется в CI (`AsyncAPI CLI`).
 * **Публикуемые команды (Produced):**
   * Subject: `external.ai.cmd.recommend` (Stream: `EXTERNAL_INTEGRATIONS`).
   * Заголовки: `traceparent` (прокинутый из SPA), `correlation-id` (`UUIDv7`), `enduser-id` (`sub`), `enduser-role`.
@@ -200,7 +209,7 @@ Feature: Аутентификация Token Handler, агрегация API и S
   | :--- | :--- | :--- | :--- |
   | `coworking.edge.auth.logins` | Counter | `coworking.auth.outcome` (`success`, `failed`, `refresh_success`) | Core Job (доступность входа) |
   | `coworking.edge.dashboard.degraded` | Counter | `coworking.degraded.service` (`billing`, `booking`) | `BR-EDGE-04` |
-  | `coworking.edge.ai.requests` | Counter | `enduser.role`, `coworking.ratelimit.outcome` (`allowed`, `throttled`) | `BR-EDGE-05` |
+  | `coworking.edge.ai.requests` | Counter | `http.response.status_code` (`202`, `429`) | Core Job (проброс AI-запроса) |
   | `coworking.edge.sse.active_connections` | UpDownCounter | `service.instance.id` | Core Job (нагрузка AI-стриминга) |
 
 * **Бизнес-атрибуты в спанах (Span Attributes):**
